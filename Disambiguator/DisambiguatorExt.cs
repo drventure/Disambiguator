@@ -64,6 +64,27 @@ namespace Disambiguator
         private int _matchCount = 0;
         private List<UIElement> _currentUIElements = null;
 
+        /// <summary>
+        /// target window of the current invocation. The control tree is only
+        /// traversed on demand (when a {ctl:} tag actually has to be checked).
+        /// </summary>
+        private IntPtr _targetWindowHandle = IntPtr.Zero;
+        private bool _controlTreeResolved = false;
+
+        /// <summary>
+        /// max. time (ms) UI Automation may take per AutoType invocation.
+        /// UI Automation runs on a background thread, KeePass waits at most this long.
+        /// </summary>
+        private const int UIA_TIME_BUDGET_MS = 3000;
+        private readonly System.Diagnostics.Stopwatch _uiaBudget = new System.Diagnostics.Stopwatch();
+
+        /// <summary>
+        /// cache for compiled match patterns (null = pattern is not a valid regex)
+        /// </summary>
+        private static Dictionary<string, Regex> _patternRegexes = new Dictionary<string, Regex>();
+
+        private static readonly object _logLock = new object();
+
 
         public override string UpdateUrl
         {
@@ -237,12 +258,21 @@ namespace Disambiguator
                 _report = _reportOn;
                 _matchCount = 0;
 
-                //traverse the control tree for the target window to collect
-                //a list of UIElements that we can use to disambiguate
-                _currentUIElements = TraverseControlTree(e.TargetWindowHandle, _depth);
+                //the control tree is not traversed for every AutoType
+                //invocation, but only on demand (see EnsureControlTree)
+                _targetWindowHandle = e.TargetWindowHandle;
+                _currentUIElements = null;
+                _controlTreeResolved = false;
+                _uiaBudget.Reset();
 
-                //once the target app is analyzed, show any report window (if applicable)
-                TestOutput.ShowOnTop();
+                if (_report)
+                {
+                    //report mode: analyze the complete target window (incl. text)
+                    //synchronously and show the report window
+                    _currentUIElements = TraverseControlTree(_targetWindowHandle, _depth, true);
+                    _controlTreeResolved = true;
+                    TestOutput.ShowOnTop();
+                }
             }
             catch (Exception ex)
             {
@@ -260,7 +290,66 @@ namespace Disambiguator
         /// <param name="parent"></param>
         /// <param name="ctlParam"></param>
         /// <returns></returns>
-        private List<UIElement> TraverseControlTree(IntPtr targetWindowHandle, int depth)
+        /// <summary>
+        /// resolve the control tree once per invocation, on a background thread
+        /// with a time budget, so an expensive or unresponsive target can't freeze KeePass.
+        /// Control text is NOT extracted here (see EnsureText).
+        /// </summary>
+        private List<UIElement> EnsureControlTree()
+        {
+            if (_controlTreeResolved) return _currentUIElements;
+            _controlTreeResolved = true;
+
+            var hWnd = _targetWindowHandle;
+            var depth = _depth;
+            _uiaBudget.Restart();
+            _currentUIElements = RunWithinBudget(() => TraverseControlTree(hWnd, depth, false), "control tree traversal")
+                ?? new List<UIElement>();
+            return _currentUIElements;
+        }
+
+
+        /// <summary>
+        /// extract the text of a control on demand (expensive), within the time budget
+        /// </summary>
+        private string EnsureText(UIElement uiElement)
+        {
+            if (uiElement.TextResolved) return uiElement.Text;
+            uiElement.TextResolved = true;
+            uiElement.Text = RunWithinBudget(() => TextExtractor.ExtractText(uiElement), "text extraction")
+                ?? string.Empty;
+            return uiElement.Text;
+        }
+
+
+        /// <summary>
+        /// run UI Automation work on a background thread and wait at most for the
+        /// remaining time budget of this invocation. Returns null on timeout or error.
+        /// </summary>
+        private T RunWithinBudget<T>(Func<T> work, string what) where T : class
+        {
+            var remaining = UIA_TIME_BUDGET_MS - (int)_uiaBudget.ElapsedMilliseconds;
+            if (remaining <= 0)
+            {
+                Debug("   Time budget exhausted, skipping {0}", what);
+                return null;
+            }
+
+            try
+            {
+                var task = System.Threading.Tasks.Task.Run(work);
+                if (task.Wait(remaining)) return task.Result;
+                Debug("   {0} did not finish within {1} ms, giving up", what, UIA_TIME_BUDGET_MS);
+            }
+            catch (Exception ex)
+            {
+                Debug("   Error during {0}: {1}", what, ex.ToString());
+            }
+            return null;
+        }
+
+
+        private List<UIElement> TraverseControlTree(IntPtr targetWindowHandle, int depth, bool withText)
         {
             Debug("Traversing Control Tree...");
             var uiElements = new List<UIElement>();
@@ -273,7 +362,7 @@ namespace Disambiguator
             {
                 ReportWrite("   Application of current target window: \"{0}\"", _exePath);
 
-                var uiElement = UIElementFromWindowHandle(targetWindowHandle);
+                var uiElement = UIElementFromWindowHandle(targetWindowHandle, withText);
                 if (uiElement != null)
                 {
                     uiElements.Add(uiElement);
@@ -285,13 +374,13 @@ namespace Disambiguator
                     //ReportWrite("{0}ParentID: {0}", parentID);
 
                     //add children down to requested depth
-                    uiElements.AddRange(TraverseControlChildren(uiElement.uiaObject, depth, indent));
+                    uiElements.AddRange(TraverseControlChildren(uiElement.uiaObject, depth, indent, withText));
                 }
             }
             catch (Exception ex)
             {
+                //only log, no MessageBox in the middle of an AutoType
                 Debug("Error while traversing Target App: " + ex.ToString());
-                MessageBox.Show("An error was encountered:\r\n" + ex.ToString());
             }
             return uiElements;
         }
@@ -304,7 +393,7 @@ namespace Disambiguator
         /// <param name="parent"></param>
         /// <param name="ctlParam"></param>
         /// <returns></returns>
-        private List<UIElement> TraverseControlChildren(AutomationElement uiaObject, int depth, string indent)
+        private List<UIElement> TraverseControlChildren(AutomationElement uiaObject, int depth, string indent, bool withText)
         {
             var uiElements = new List<UIElement>();
 
@@ -319,26 +408,26 @@ namespace Disambiguator
                 AutomationElementCollection elementCollection = uiaObject.FindAll(TreeScope.Children, Condition.TrueCondition);
                 foreach (AutomationElement child in elementCollection)
                 {
-                    var uiElement = UIElementFromAutomationElement(child);
+                    var uiElement = UIElementFromAutomationElement(child, withText);
                     if (uiElement != null)
                     {
                         uiElements.Add(uiElement);
                         ReportWrite(indent, uiElement);
 
-                        uiElements.AddRange(TraverseControlChildren(child, depth, indent));
+                        uiElements.AddRange(TraverseControlChildren(child, depth, indent, withText));
                     }
                 }
             }
             catch (Exception ex)
             {
+                //only log, no MessageBox in the middle of an AutoType
                 Debug("Error while traversing Target App: " + ex.ToString());
-                MessageBox.Show("An error was encountered:\r\n" + ex.ToString());
             }
             return uiElements;
         }
 
 
-        private UIElement UIElementFromWindowHandle(IntPtr hWnd)
+        private UIElement UIElementFromWindowHandle(IntPtr hWnd, bool withText)
         {
             UIElement uiElement = null;
             var uiaObject = AutomationElement.FromHandle(hWnd);
@@ -350,11 +439,11 @@ namespace Disambiguator
                 uiaObject = uiaObject,
             };
 
-            return ResolveUIElement(uiElement);
+            return ResolveUIElement(uiElement, withText);
         }
 
 
-        private UIElement UIElementFromAutomationElement(AutomationElement uiaObject)
+        private UIElement UIElementFromAutomationElement(AutomationElement uiaObject, bool withText)
         {
             UIElement uiElement = null;
             if (uiaObject == null) return uiElement;
@@ -366,11 +455,11 @@ namespace Disambiguator
                 uiaObject = uiaObject,
             };
 
-            return ResolveUIElement(uiElement);
+            return ResolveUIElement(uiElement, withText);
         }
 
 
-        private UIElement ResolveUIElement(UIElement uiElement)
+        private UIElement ResolveUIElement(UIElement uiElement, bool withText)
         {
             //attempt each of these resolutions, but if they fail, just ignore
             const string FAILED = "!Failed to resolve!";
@@ -426,6 +515,9 @@ namespace Disambiguator
             };
 
             //if we've got bounds, try several approaches to get the control text
+            //only when requested (report mode), otherwise on demand via EnsureText
+            if (!withText) return uiElement;
+            uiElement.TextResolved = true;
             try
             {
                 uiElement.Text = TextExtractor.ExtractText(uiElement);
@@ -520,8 +612,6 @@ namespace Disambiguator
         public void MatchSequence(string winName, string sequence, SequenceQueryEventArgs e)
         {
             //clear all parameters and flags
-            string exeParam = string.Empty;
-            string ctlParam = string.Empty;
             var match = false;
 
             Debug("MatchSequence winName='{0}'  sequence='{1}'  eventId='{2}'  TargetTitle='{3}'  TargetHandle='{4}'", winName, sequence, e.EventID, e.TargetWindowTitle, e.TargetWindowHandle);
@@ -538,12 +628,17 @@ namespace Disambiguator
             var matchTemplate = SprEngine.Compile(winName, new SprContext(e.Entry, e.Database, SprCompileFlags.All));
 
             //pull out any exe or ctl parameters
-            exeParam = getParam(ref matchTemplate, "exe");
-            ctlParam = getParam(ref matchTemplate, "ctl");
+            var exeParam = getParam(ref matchTemplate, "exe");
+            var ctlParam = getParam(ref matchTemplate, "ctl");
 
             //First, the winName must match to be considered
+            //an empty title part (only tags) matches any window title, and an
+            //empty target window title is allowed (e.g. Windows App / WAM sign-in dialogs)
             var title = e.TargetWindowTitle ?? string.Empty;
-            match = IsAMatch(title, matchTemplate);
+            if (string.IsNullOrWhiteSpace(matchTemplate))
+                match = true;
+            else
+                match = IsAMatch(title, matchTemplate, true);
             if (!match)
             {
                 Debug("   Window Title '{0}' did not match", title);
@@ -577,10 +672,11 @@ namespace Disambiguator
             }
 
             //no EXE match, so check for any child control matches
+            //(the control tree is only resolved here, on demand)
             if (!match && !string.IsNullOrEmpty(ctlParam))
             {
                 Debug("   No match on exe, checking for match on ctlParam: {0}", ctlParam);
-                match = MatchOnControlTree(_currentUIElements, ctlParam);
+                match = MatchOnControlTree(ctlParam);
                 Debug("   {0} on ctlParam: {1}", ((match) ? "MATCHED" : "No match"), ctlParam);
             }
 
@@ -610,20 +706,27 @@ namespace Disambiguator
         /// <param name="uiElements"></param>
         /// <param name="ctlParam"></param>
         /// <returns>true if a match is detected</returns>
-        private bool MatchOnControlTree(List<UIElement> uiElements, string ctlParam)
+        private bool MatchOnControlTree(string ctlParam)
         {
             Debug("   Scanning control tree using ctlParam '{0}'", ctlParam);
+
+            //control tree and texts are resolved on demand, within a time budget
+            var uiElements = EnsureControlTree();
 
             Action<UIElement> logMatch = (i) => { Debug("      Matched on ID:'{0}' Name:'{1}'  Class:'{2}'  Type:'{3}'  Text: '{4}'", i.ID, i.Name, i.Class, i.Type, i.Text); };
 
             //implemented this way to facilitate short-circuiting on first match and logging
+            //cheap properties of all controls first, the expensive text only afterwards
             foreach (var u in uiElements)
             {
                 if (IsAMatch(u.ID, ctlParam)) { logMatch(u); return true; }
                 if (IsAMatch(u.Name, ctlParam)) { logMatch(u); return true; }
                 if (IsAMatch(u.Class, ctlParam)) { logMatch(u); return true; }
                 if (IsAMatch(u.Type, ctlParam)) { logMatch(u); return true; }
-                if (IsAMatch(u.Text, ctlParam)) { logMatch(u); return true; }
+            }
+            foreach (var u in uiElements)
+            {
+                if (IsAMatch(EnsureText(u), ctlParam)) { logMatch(u); return true; }
             }
 
             Debug("      No Match Found");
@@ -646,9 +749,7 @@ namespace Disambiguator
         public string getParam(ref string value, string key)
         {
             string param = string.Empty;
-            Regex rx;
-            _regexes.TryGetValue(key, out rx);
-            if (rx == null) rx = new Regex(string.Format("\\{{{0}:(?<paramValue>.*?)\\}}", key), RegexOptions.IgnoreCase);
+            var rx = GetParamRegex(key);
             var rxMatches = rx.Matches(value);
             //there really should only be one match in the string
             if (rxMatches.Count == 1)
@@ -659,6 +760,21 @@ namespace Disambiguator
                 value = value.Substring(0, rxMatch.Index) + value.Substring(rxMatch.Index + rxMatch.Length);
             }
             return param;
+        }
+
+
+        /// <summary>
+        /// the parameter regex is cached per key
+        /// </summary>
+        private static Regex GetParamRegex(string key)
+        {
+            Regex rx;
+            if (!_regexes.TryGetValue(key, out rx))
+            {
+                rx = new Regex(string.Format("\\{{{0}:(?<paramValue>.*?)\\}}", key), RegexOptions.IgnoreCase);
+                _regexes[key] = rx;
+            }
+            return rx;
         }
 
 
@@ -693,9 +809,10 @@ namespace Disambiguator
         /// <param name="value"></param>
         /// <param name="matchPattern"></param>
         /// <returns></returns>
-        private bool IsAMatch(string value, string matchPattern)
+        private bool IsAMatch(string value, string matchPattern, bool allowEmptyValue = false)
         {
-            if (string.IsNullOrEmpty(value)) return false;
+            if (value == null) return false;
+            if (value.Length == 0 && !allowEmptyValue) return false;
             if (string.IsNullOrEmpty(matchPattern)) return false;
 
             //check if the targetName is actually a regex
@@ -704,16 +821,22 @@ namespace Disambiguator
             Regex objRegex = null;
             if (bRegex)
             {
-                //attempt to compile the regex
-                try
+                //compiled regexes are cached (null = not a valid regex)
+                if (!_patternRegexes.TryGetValue(matchPattern, out objRegex))
                 {
-                    objRegex = new Regex(matchPattern.Substring(2, matchPattern.Length - 4), RegexOptions.IgnoreCase);
+                    //attempt to compile the regex
+                    try
+                    {
+                        objRegex = new Regex(matchPattern.Substring(2, matchPattern.Length - 4), RegexOptions.IgnoreCase);
+                    }
+                    catch (Exception)
+                    {
+                        //if it fails to compile, assume it's NOT a regex
+                        objRegex = null;
+                    }
+                    _patternRegexes[matchPattern] = objRegex;
                 }
-                catch (Exception)
-                {
-                    //if it fails to compile, assume it's NOT a regex
-                    bRegex = false;
-                }
+                bRegex = (objRegex != null);
             }
 
             var match = false;
@@ -831,7 +954,11 @@ namespace Disambiguator
                         }
                         catch { }
                     }
-                    File.AppendAllText(LogFile, string.Format("{0} {1}\r\n", DateTime.Now, buf));
+                    //may now be called from the UI Automation background thread too
+                    lock (_logLock)
+                    {
+                        File.AppendAllText(LogFile, string.Format("{0} {1}\r\n", DateTime.Now, buf));
+                    }
                 }
                 catch { }
             }
@@ -881,6 +1008,7 @@ namespace Disambiguator
         public string Name { get; set; }
         public string Class { get; set; }
         public string Text { get; set; }
+        public bool TextResolved { get; set; }
         public string Type { get; set; }
         public Rectangle Bounds { get; set; }
         public AutomationElement uiaObject { get; set; }
