@@ -79,10 +79,20 @@ For the exe parameter, you can specify:
    o   A RegEx path; {exe://.*quicken/.exe//}
 
 NOTE: All standard KeePass replaceable parameters are still honored in both the Window Title
-and in the exe parameter value.
-Also note that the Window Title (minus any specified tag entries) is also still compared to the
-title of the autotype target, unless the resulting Window Title is empty, in which case it's
-ignored.
+and in the exe parameter value. The part before the first {exe:} or {ctl:} tag is matched
+against the target window title; if it is empty, all target window titles are considered a match.
+
+Multiple tags are supported. Tags are ANDed by default, and AND/OR operators (case-insensitive)
+can be used between tags. AND has precedence over OR, and parentheses can group expressions.
+For example:
+
+   Enter Password{exe:quicken} OR {exe:finance} AND {ctl:PasswordField}
+   Enter Password{exe:quicken} AND ({exe:finance} OR {ctl:PasswordField})
+
+Whitespace around operators and between tags is ignored. EXE/CTL tag values and the title
+prefix use simple wildcard matching by default: ? matches one character and * matches any number
+of characters; multiple wildcards can be used in a pattern. Tag values can instead use standard
+KeePass regular expressions by surrounding the expression with //, for example {exe://^quicken\.exe$//}.
 
 
 Control Disambiguation Usage
@@ -115,10 +125,8 @@ For the ctl parameter, you can specify:
    o   A RegEx; {ctl://lblPassword(s)?Value//}
 
 NOTE: All standard KeePass replaceable parameters are still honored in both the Window Title
-and in the ctl parameter value.
-Also note that the Window Title (minus any specified tag entries) is also still compared to the
-title of the autotype target, unless the resulting Window Title is empty, in which case it's
-ignored.
+and in the ctl parameter value. The title prefix before the first {exe:} or {ctl:} tag must
+match the target window title when present.
 
 
 Report

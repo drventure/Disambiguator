@@ -96,6 +96,7 @@
       <DependentUpon>DisambiguatorHelp.cs</DependentUpon>
     </Compile>
     <Compile Include="Extensions.cs" />
+    <Compile Include="MatchTemplate.cs" />
     <Compile Include="Properties\Resources.Designer.cs">
       <AutoGen>True</AutoGen>
       <DesignTime>True</DesignTime>
@@ -150,11 +151,10 @@
 			$(PostBuildEventDependsOn);
 			PostBuildMacros;
 		</PostBuildEventDependsOn>
-    <PostBuildEvent>
-			IF $(ConfigurationName)==Release (
-			cd /D "$(SolutionDir)"
-			call CreatePlgx.bat @(VersionNumber)
-			)
+    <PostBuildEvent>IF $(ConfigurationName)==Release (
+   cd /D "$(SolutionDir)"
+   call CreatePlgx.bat @(VersionNumber)
+)
 		</PostBuildEvent>
   </PropertyGroup>
   <!-- To modify your build process, add your task inside one of the targets below and uncomment it. 

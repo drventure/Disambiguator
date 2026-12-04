@@ -8,7 +8,7 @@ using System.Runtime.CompilerServices;
 [assembly: AssemblyConfiguration("")]
 [assembly: AssemblyCompany("drventure")]
 [assembly: AssemblyProduct("KeePass Plugin")]
-[assembly: AssemblyCopyright("Copyright © 2023-2024 drventure")]
+[assembly: AssemblyCopyright("Copyright © 2023-2026 drventure")]
 [assembly: AssemblyTrademark("")]
 [assembly: AssemblyCulture("")]
 
@@ -19,9 +19,9 @@ using System.Runtime.CompilerServices;
 [assembly: Guid("28241D0D-62D3-43A9-9355-B4016AA2F91E")]
 
 // Assembly version information
-[assembly: AssemblyVersion("1.0.10.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
 
-[assembly: AssemblyFileVersion("1.0.10.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
 
 // Allow unit test project to access internal members
 [assembly: InternalsVisibleTo("UnitTests")]

@@ -59,14 +59,6 @@ namespace Disambiguator
         /// </summary>
         private static int _depth = 3;
 
-        /// <summary>
-        /// false (default): title AND (any {exe:} OR any {ctl:}) must match
-        /// true: title AND every {exe:} AND every {ctl:} must match
-        /// Stored in the KeePass configuration file.
-        /// </summary>
-        private const string CONFIG_MATCH_ALL_TAGS = "Disambiguator.MatchAllTags";
-        private bool _matchAllTags = false;
-
         private string _exePath = null;
         private string _exeFile = null;
         private int _matchCount = 0;
@@ -107,7 +99,6 @@ namespace Disambiguator
             if (host == null) return false;
 
             _keePassHost = host;
-            _matchAllTags = host.CustomConfig.GetBool(CONFIG_MATCH_ALL_TAGS, false);
 
             AutoType.SequenceQuery += AutoType_SequenceQuery;
             AutoType.SequenceQueriesBegin += AutoType_SequenceQueriesBegin;
@@ -148,15 +139,6 @@ namespace Disambiguator
                         Checked = false,
                     };
                     subMenu.Click += this.OnSetLoggingClicked;
-                    menuItem.DropDownItems.Add(subMenu);
-
-                    subMenu = new ToolStripMenuItem()
-                    {
-                        Text = "Require All Tags To Match (AND)",
-                        CheckOnClick = true,
-                        Checked = _matchAllTags,
-                    };
-                    subMenu.Click += this.OnSetMatchAllTagsClicked;
                     menuItem.DropDownItems.Add(subMenu);
 
                     subMenu = new ToolStripMenuItem()
@@ -205,14 +187,6 @@ namespace Disambiguator
                     "The Disambiguator development team."
                     , "The Disambiguator", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
-        }
-
-        private void OnSetMatchAllTagsClicked(object sender, EventArgs e)
-        {
-            var menuItem = sender as ToolStripMenuItem;
-            _matchAllTags = menuItem.Checked;
-            if (_keePassHost != null) _keePassHost.CustomConfig.SetBool(CONFIG_MATCH_ALL_TAGS, _matchAllTags);
-            Debug("Require all tags to match: {0}", _matchAllTags);
         }
 
         private void OnHelpClicked(object sender, EventArgs e)
@@ -653,63 +627,41 @@ namespace Disambiguator
             //first compile the window name to replace all KeePass elements
             var matchTemplate = SprEngine.Compile(winName, new SprContext(e.Entry, e.Database, SprCompileFlags.All));
 
-            //pull out any exe or ctl parameters
-            //all occurrences of each tag are honored
-            var exeParams = getParams(ref matchTemplate, "exe");
-            var ctlParams = getParams(ref matchTemplate, "ctl");
-
-            //without any tags this association is plain KeePass matching,
-            //nothing for the Disambiguator to do (KeePass itself handles it)
-            if (exeParams.Count == 0 && ctlParams.Count == 0) return;
-
-            //First, the winName must match to be considered
-            //an empty title part (only tags) matches any window title, and an
-            //empty target window title is allowed (e.g. Windows App / WAM sign-in dialogs)
-            var title = e.TargetWindowTitle ?? string.Empty;
-            if (string.IsNullOrWhiteSpace(matchTemplate))
-                match = true;
-            else
-                match = IsAMatch(title, matchTemplate, true);
-            if (!match)
+            MatchTemplate parsedTemplate;
+            bool containsTags;
+            if (!MatchTemplate.TryParse(matchTemplate, out parsedTemplate, out containsTags))
             {
-                Debug("   Window Title '{0}' did not match", title);
+                if (containsTags)
+                    Debug("   Invalid EXE/CTL tag expression '{0}'", matchTemplate);
                 return;
             }
 
-            if (_matchAllTags)
-            {
-                //title AND every {exe:} AND every {ctl:} must match
-                foreach (var exeParam in exeParams)
-                {
-                    if (!MatchExe(exeParam)) return;
-                }
+            //Without tags this association is plain KeePass matching.
+            if (!containsTags) return;
 
-                //cheap checks passed, now check the child controls (expensive, on demand)
-                foreach (var ctlParam in ctlParams)
-                {
-                    match = MatchOnControlTree(ctlParam);
-                    Debug("   {0} on ctlParam: {1}", ((match) ? "MATCHED" : "No match"), ctlParam);
-                    if (!match) return;
-                }
-                match = true;
-            }
-            else
+            //The title prefix is an independent required condition when specified.
+            var title = e.TargetWindowTitle ?? string.Empty;
+            if (!parsedTemplate.MatchesTitle(title, IsAMatch))
             {
-                //default: title AND (any {exe:} OR any {ctl:}) must match
-                match = exeParams.Any(MatchExe);
-
-                //no EXE match, so check for any child control matches (expensive, on demand)
-                if (!match)
-                {
-                    foreach (var ctlParam in ctlParams)
-                    {
-                        match = MatchOnControlTree(ctlParam);
-                        Debug("   {0} on ctlParam: {1}", ((match) ? "MATCHED" : "No match"), ctlParam);
-                        if (match) break;
-                    }
-                }
-                if (!match) return;
+                Debug("   Window Title '{0}' did not match '{1}'", title, parsedTemplate.TitlePattern);
+                return;
             }
+
+            match = parsedTemplate.Matches(delegate(MatchTag tag)
+            {
+                bool tagMatch;
+                if (tag.Type == MatchTagType.Exe)
+                {
+                    tagMatch = MatchExe(tag.Value);
+                }
+                else
+                {
+                    tagMatch = MatchOnControlTree(tag.Value);
+                    Debug("   {0} on ctlParam: {1}", tagMatch ? "MATCHED" : "No match", tag.Value);
+                }
+                return tagMatch;
+            });
+            if (!match) return;
 
             //if reporting is on we DO NOT want to match
             //!!!!NOTE!!!! Other keePass key entries +may still match+ if reporting is ON and could thus perform autotype!
@@ -737,16 +689,19 @@ namespace Disambiguator
         {
             bool match;
             Debug("   Searching for EXE tag '{0}'", exeParam);
-            if (exeParam.Contains(@"\"))
+            bool isRegex = exeParam.StartsWith(@"//") && exeParam.EndsWith(@"//") && exeParam.Length > 4;
+            bool hasPath = isRegex
+                ? exeParam.Substring(2, exeParam.Length - 4).Contains(@"\\")
+                : exeParam.Contains(@"\");
+            if (hasPath)
             {
-                //parameter looks like it's got a path element, so compare to the whole exeName
+                //A regex must contain an escaped Windows separator to target the full path.
                 match = (IsAMatch(_exePath, exeParam));
             }
             else
             {
                 //no path element, so just compare to the exe filename
-                //check if there's an ext specified
-                if (!exeParam.Contains("."))
+                if (!isRegex && !exeParam.Contains("."))
                 {
                     //add an exe extension by default if none specified
                     exeParam += ".exe";
@@ -886,10 +841,10 @@ namespace Disambiguator
         /// <param name="value"></param>
         /// <param name="matchPattern"></param>
         /// <returns></returns>
-        private bool IsAMatch(string value, string matchPattern, bool allowEmptyValue = false)
+        private bool IsAMatch(string value, string matchPattern)
         {
             if (value == null) return false;
-            if (value.Length == 0 && !allowEmptyValue) return false;
+            if (value.Length == 0) return false;
             if (string.IsNullOrEmpty(matchPattern)) return false;
 
             //check if the targetName is actually a regex
@@ -926,8 +881,8 @@ namespace Disambiguator
             }
             else
             {
-                //otherwise just use simple matching
-                match = StrUtil.SimplePatternMatch(matchPattern, value, StrUtil.CaseIgnoreCmp);
+                //otherwise use simple wildcard matching
+                match = SimpleWildcardMatcher.IsMatch(value, matchPattern);
                 Debug("   Matching '{0}' to '{1}' as pattern resulted in {2}", value, matchPattern, match ? "!!!MATCH!!!" : "no match");
             }
 
