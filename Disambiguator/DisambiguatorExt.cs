@@ -59,6 +59,14 @@ namespace Disambiguator
         /// </summary>
         private static int _depth = 3;
 
+        /// <summary>
+        /// false (default): title AND (any {exe:} OR any {ctl:}) must match
+        /// true: title AND every {exe:} AND every {ctl:} must match
+        /// Stored in the KeePass configuration file.
+        /// </summary>
+        private const string CONFIG_MATCH_ALL_TAGS = "Disambiguator.MatchAllTags";
+        private bool _matchAllTags = false;
+
         private string _exePath = null;
         private string _exeFile = null;
         private int _matchCount = 0;
@@ -99,6 +107,7 @@ namespace Disambiguator
             if (host == null) return false;
 
             _keePassHost = host;
+            _matchAllTags = host.CustomConfig.GetBool(CONFIG_MATCH_ALL_TAGS, false);
 
             AutoType.SequenceQuery += AutoType_SequenceQuery;
             AutoType.SequenceQueriesBegin += AutoType_SequenceQueriesBegin;
@@ -139,6 +148,15 @@ namespace Disambiguator
                         Checked = false,
                     };
                     subMenu.Click += this.OnSetLoggingClicked;
+                    menuItem.DropDownItems.Add(subMenu);
+
+                    subMenu = new ToolStripMenuItem()
+                    {
+                        Text = "Require All Tags To Match (AND)",
+                        CheckOnClick = true,
+                        Checked = _matchAllTags,
+                    };
+                    subMenu.Click += this.OnSetMatchAllTagsClicked;
                     menuItem.DropDownItems.Add(subMenu);
 
                     subMenu = new ToolStripMenuItem()
@@ -187,6 +205,14 @@ namespace Disambiguator
                     "The Disambiguator development team."
                     , "The Disambiguator", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
+        }
+
+        private void OnSetMatchAllTagsClicked(object sender, EventArgs e)
+        {
+            var menuItem = sender as ToolStripMenuItem;
+            _matchAllTags = menuItem.Checked;
+            if (_keePassHost != null) _keePassHost.CustomConfig.SetBool(CONFIG_MATCH_ALL_TAGS, _matchAllTags);
+            Debug("Require all tags to match: {0}", _matchAllTags);
         }
 
         private void OnHelpClicked(object sender, EventArgs e)
@@ -628,8 +654,13 @@ namespace Disambiguator
             var matchTemplate = SprEngine.Compile(winName, new SprContext(e.Entry, e.Database, SprCompileFlags.All));
 
             //pull out any exe or ctl parameters
-            var exeParam = getParam(ref matchTemplate, "exe");
-            var ctlParam = getParam(ref matchTemplate, "ctl");
+            //all occurrences of each tag are honored
+            var exeParams = getParams(ref matchTemplate, "exe");
+            var ctlParams = getParams(ref matchTemplate, "ctl");
+
+            //without any tags this association is plain KeePass matching,
+            //nothing for the Disambiguator to do (KeePass itself handles it)
+            if (exeParams.Count == 0 && ctlParams.Count == 0) return;
 
             //First, the winName must match to be considered
             //an empty title part (only tags) matches any window title, and an
@@ -645,39 +676,39 @@ namespace Disambiguator
                 return;
             }
 
-            //now check if any exeParam matches
-            //reset match
-            match = false;
-            if (!string.IsNullOrEmpty(exeParam))
+            if (_matchAllTags)
             {
-                Debug("   Searching for EXE tag '{0}'", exeParam);
-                if (exeParam.Contains(@"\"))
+                //title AND every {exe:} AND every {ctl:} must match
+                foreach (var exeParam in exeParams)
                 {
-                    //parameter looks like it's got a path element, so compare to the whole exeName
-                    match = (IsAMatch(_exePath, exeParam));
-                    Debug("   Executable path '{0}' {1} match '{2}'", _exePath, ((match) ? "did" : "did not"), exeParam);
+                    if (!MatchExe(exeParam)) return;
                 }
-                else
-                {
-                    //no path element, so just compare to the exe filename
-                    //check if there's an ext specified
-                    if (!exeParam.Contains("."))
-                    {
-                        //add an exe extension by default if none specified
-                        exeParam += ".exe";
-                    }
-                    match = (IsAMatch(_exeFile, exeParam));
-                    Debug("   Executable path '{0}' {1} match '{2}'", _exePath, ((match) ? "did" : "did not"), exeParam);
-                }
-            }
 
-            //no EXE match, so check for any child control matches
-            //(the control tree is only resolved here, on demand)
-            if (!match && !string.IsNullOrEmpty(ctlParam))
+                //cheap checks passed, now check the child controls (expensive, on demand)
+                foreach (var ctlParam in ctlParams)
+                {
+                    match = MatchOnControlTree(ctlParam);
+                    Debug("   {0} on ctlParam: {1}", ((match) ? "MATCHED" : "No match"), ctlParam);
+                    if (!match) return;
+                }
+                match = true;
+            }
+            else
             {
-                Debug("   No match on exe, checking for match on ctlParam: {0}", ctlParam);
-                match = MatchOnControlTree(ctlParam);
-                Debug("   {0} on ctlParam: {1}", ((match) ? "MATCHED" : "No match"), ctlParam);
+                //default: title AND (any {exe:} OR any {ctl:}) must match
+                match = exeParams.Any(MatchExe);
+
+                //no EXE match, so check for any child control matches (expensive, on demand)
+                if (!match)
+                {
+                    foreach (var ctlParam in ctlParams)
+                    {
+                        match = MatchOnControlTree(ctlParam);
+                        Debug("   {0} on ctlParam: {1}", ((match) ? "MATCHED" : "No match"), ctlParam);
+                        if (match) break;
+                    }
+                }
+                if (!match) return;
             }
 
             //if reporting is on we DO NOT want to match
@@ -696,6 +727,34 @@ namespace Disambiguator
                     Debug("   Reporting on, so actual matching is disabled.");
                 }
             }
+        }
+
+
+        /// <summary>
+        /// Check a single {exe:} parameter against the executable of the target window
+        /// </summary>
+        private bool MatchExe(string exeParam)
+        {
+            bool match;
+            Debug("   Searching for EXE tag '{0}'", exeParam);
+            if (exeParam.Contains(@"\"))
+            {
+                //parameter looks like it's got a path element, so compare to the whole exeName
+                match = (IsAMatch(_exePath, exeParam));
+            }
+            else
+            {
+                //no path element, so just compare to the exe filename
+                //check if there's an ext specified
+                if (!exeParam.Contains("."))
+                {
+                    //add an exe extension by default if none specified
+                    exeParam += ".exe";
+                }
+                match = (IsAMatch(_exeFile, exeParam));
+            }
+            Debug("   Executable path '{0}' {1} match '{2}'", _exePath, ((match) ? "did" : "did not"), exeParam);
+            return match;
         }
 
 
@@ -760,6 +819,24 @@ namespace Disambiguator
                 value = value.Substring(0, rxMatch.Index) + value.Substring(rxMatch.Index + rxMatch.Length);
             }
             return param;
+        }
+
+
+        /// <summary>
+        /// parse ALL {key:value} parameters from a string and remove them from it
+        /// </summary>
+        public List<string> getParams(ref string value, string key)
+        {
+            var result = new List<string>();
+            var rxMatches = GetParamRegex(key).Matches(value);
+            //remove back to front so the indices stay valid
+            for (int i = rxMatches.Count - 1; i >= 0; i--)
+            {
+                var rxMatch = rxMatches[i];
+                result.Insert(0, rxMatch.Groups["paramValue"].Value);
+                value = value.Remove(rxMatch.Index, rxMatch.Length);
+            }
+            return result;
         }
 
 
