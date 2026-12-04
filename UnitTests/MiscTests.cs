@@ -32,7 +32,7 @@ namespace UnitTests
                     int item = depthItems[depth];
                     depthItems.Remove(depth);
                     depth--;
-                    System.Diagnostics.Debug.Write($"Found item at ({item}, {i}) -> ");
+                    System.Diagnostics.Debug.Write(string.Format("Found item at ({0}, {1}) -> ", item, i));
                     System.Diagnostics.Debug.WriteLine(input.Substring(item + 1, i - item - 1));
                 }
             }

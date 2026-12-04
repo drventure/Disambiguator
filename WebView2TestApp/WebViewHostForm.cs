@@ -8,7 +8,7 @@ namespace WebView2TestApp
             this.Load += WebViewHostForm_Load;
         }
 
-        private async void WebViewHostForm_Load(object sender, EventArgs e)
+        private async void WebViewHostForm_Load(object? sender, EventArgs e)
         {
             try
             {
