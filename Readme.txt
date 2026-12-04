@@ -164,6 +164,7 @@ Credits
 -------
 The Disambiguator was developed by drventure, based loosely on the Open Source WebAutoType
 project by CEPOCTb and a derived project by Alex Vallat.
+Thanks to gepparta for PRs and inspiration for boolean operators and grouping in tag expressions.
 
 
 
@@ -175,6 +176,11 @@ Bugs can be reported using the issue tracker, for anything else, a wiki is avail
 
 Changelog
 --------
+v1.1.0.0
+Added support for extended simple wildcards when matching the {ctl:} and {exe:} tags.
+Added support for multiple {ctl:} and {exe:} tags in a single Window Title field, 
+with AND/OR operators and parenthetical grouping.
+
 v1.0.10.0
 Added support for scanning into WebView controls for searching of embedded Edge browser windows, 
 specifically for disambiguating Single Sign On windows that might display multiple prompts which 
