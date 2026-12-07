@@ -989,7 +989,7 @@ namespace Disambiguator
                     //may now be called from the UI Automation background thread too
                     lock (_logLock)
                     {
-                        File.AppendAllText(LogFile, string.Format("{0} {1}\r\n", DateTime.Now, buf));
+                        File.AppendAllText(LogFile, string.Format("{0:yyyy/MM/dd HH:mm:ss.ffff} {1}\r\n", DateTime.Now, buf));
                     }
                 }
                 catch { }
