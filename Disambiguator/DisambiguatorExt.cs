@@ -1,27 +1,27 @@
-using System;
-using System.Collections.Generic;
-using System.Drawing;
-using System.IO;
-using System.Linq;
-using System.Runtime.InteropServices;
-using System.Text.RegularExpressions;
-using System.Windows.Forms;
-using System.Text;
-using System.Runtime.ConstrainedExecution;
-using System.Security;
-using System.Windows.Automation;
-
 using KeePass;
-using KeePass.Plugins;
 using KeePass.Forms;
+using KeePass.Plugins;
 using KeePass.UI;
 using KeePass.Util;
 using KeePass.Util.Spr;
-using KeePassLib.Collections;
-using KeePassLib.Utility;
 using KeePassLib;
-using KeePassLib.Security;
+using KeePassLib.Collections;
 using KeePassLib.Cryptography.PasswordGenerator;
+using KeePassLib.Security;
+using KeePassLib.Utility;
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Runtime.ConstrainedExecution;
+using System.Runtime.InteropServices;
+using System.Security;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Windows.Automation;
+using System.Windows.Forms;
 
 
 namespace Disambiguator
@@ -989,7 +989,7 @@ namespace Disambiguator
                     //may now be called from the UI Automation background thread too
                     lock (_logLock)
                     {
-                        File.AppendAllText(LogFile, string.Format("{0:yyyy/MM/dd HH:mm:ss.ffff} {1}\r\n", DateTime.Now, buf));
+                        File.AppendAllText(LogFile, string.Format(CultureInfo.InvariantCulture, "{0:yyyy/MM/dd HH:mm:ss.ffff} {1}\r\n", DateTime.Now, buf));
                     }
                 }
                 catch { }
